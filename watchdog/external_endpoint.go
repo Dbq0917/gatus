@@ -39,7 +39,6 @@ func executeExternalEndpointHeartbeat(ee *endpoint.ExternalEndpoint, cfg *config
 		return
 	}
 	logr.Debugf("[watchdog.monitorExternalEndpointHeartbeat] Checking heartbeat for group=%s; endpoint=%s; key=%s", ee.Group, ee.Name, ee.Key())
-	convertedEndpoint := ee.ToEndpoint()
 	hasReceivedResultWithinHeartbeatInterval, err := store.Get().HasEndpointStatusNewerThan(ee.Key(), time.Now().Add(-ee.Heartbeat.Interval))
 	if err != nil {
 		logr.Errorf("[watchdog.monitorExternalEndpointHeartbeat] Failed to check if endpoint has received a result within the heartbeat interval: %s", err.Error())
@@ -59,6 +58,12 @@ func executeExternalEndpointHeartbeat(ee *endpoint.ExternalEndpoint, cfg *config
 		Success:   false,
 		Errors:    []string{"heartbeat: no update received within " + ee.Heartbeat.Interval.String()},
 	}
+	// Hold the external endpoint's lock from before converting it until after
+	// alerting so that concurrent pushed results and heartbeat checks cannot
+	// both observe the same untriggered alert or overwrite each other's counters.
+	ee.Lock()
+	defer ee.Unlock()
+	convertedEndpoint := ee.ToEndpoint()
 	if cfg.Metrics {
 		metrics.PublishMetricsForEndpoint(convertedEndpoint, result, extraLabels)
 	}

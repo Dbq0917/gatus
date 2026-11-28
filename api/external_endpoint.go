@@ -59,8 +59,10 @@ func CreateExternalEndpointResult(cfg *config.Config) fiber.Handler {
 		if errorFromQuery := c.Query("error"); !result.Success && len(errorFromQuery) > 0 {
 			result.AddError(errorFromQuery)
 		}
-		convertedEndpoint := externalEndpoint.ToEndpoint()
-		if err := store.Get().InsertEndpointResult(convertedEndpoint, result); err != nil {
+		externalEndpoint.Lock()
+		storageEndpoint := externalEndpoint.ToEndpoint()
+		externalEndpoint.Unlock()
+		if err := store.Get().InsertEndpointResult(storageEndpoint, result); err != nil {
 			if errors.Is(err, common.ErrEndpointNotFound) {
 				return c.Status(404).SendString(err.Error())
 			}
@@ -76,6 +78,9 @@ func CreateExternalEndpointResult(cfg *config.Config) fiber.Handler {
 			}
 		}
 		// Check if an alert should be triggered or resolved
+		externalEndpoint.Lock()
+		defer externalEndpoint.Unlock()
+		convertedEndpoint := externalEndpoint.ToEndpoint()
 		if !cfg.Maintenance.IsUnderMaintenance() && !inEndpointMaintenanceWindow {
 			watchdog.HandleAlerting(convertedEndpoint, result, cfg.Alerting)
 			// Sync the counters and the reminder clock back; LastReminderSent

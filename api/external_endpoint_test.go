@@ -3,11 +3,14 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/TwiN/gatus/v5/alerting"
 	"github.com/TwiN/gatus/v5/alerting/alert"
+	"github.com/TwiN/gatus/v5/alerting/provider/custom"
 	"github.com/TwiN/gatus/v5/alerting/provider/discord"
 	"github.com/TwiN/gatus/v5/config"
 	"github.com/TwiN/gatus/v5/config/endpoint"
@@ -174,6 +177,91 @@ func TestCreateExternalEndpointResult(t *testing.T) {
 			t.Errorf("expected 0 successes in a row but got %d", externalEndpointFromConfig.NumberOfSuccessesInARow)
 		}
 	})
+}
+
+func TestCreateExternalEndpointResultConcurrentFailuresSendSingleAlert(t *testing.T) {
+	defer store.Get().Clear()
+	defer cache.Clear()
+	var numberOfAlertsSent atomic.Int32
+	firstAlertStarted := make(chan struct{})
+	secondAlertStarted := make(chan struct{})
+	alertServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if numberOfAlertsSent.Add(1) == 1 {
+			close(firstAlertStarted)
+			select {
+			case <-secondAlertStarted:
+			case <-time.After(100 * time.Millisecond):
+			}
+		} else {
+			select {
+			case <-secondAlertStarted:
+			default:
+				close(secondAlertStarted)
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer alertServer.Close()
+	externalEndpoint := &endpoint.ExternalEndpoint{
+		Name:  "n",
+		Group: "g",
+		Token: "token",
+		Alerts: []*alert.Alert{
+			{
+				Type:             alert.TypeCustom,
+				FailureThreshold: 1,
+			},
+		},
+	}
+	cfg := &config.Config{
+		Alerting: &alerting.Config{
+			Custom: &custom.AlertProvider{
+				DefaultConfig: custom.Config{
+					URL:    alertServer.URL,
+					Method: http.MethodGet,
+				},
+			},
+		},
+		ExternalEndpoints: []*endpoint.ExternalEndpoint{externalEndpoint},
+		Maintenance:       &maintenance.Config{},
+	}
+	router := New(cfg).Router()
+	start := make(chan struct{})
+	var waitGroup sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		waitGroup.Add(1)
+		go func() {
+			defer waitGroup.Done()
+			<-start
+			request := httptest.NewRequest("POST", "/api/v1/endpoints/g_n/external?success=false", http.NoBody)
+			request.Header.Set("Authorization", "Bearer token")
+			response, err := router.Test(request)
+			if err != nil {
+				t.Errorf("failed to send request: %s", err.Error())
+				return
+			}
+			defer response.Body.Close()
+			if response.StatusCode != 200 {
+				t.Errorf("expected status code 200, got %d", response.StatusCode)
+			}
+		}()
+	}
+	close(start)
+	waitGroup.Wait()
+	select {
+	case <-firstAlertStarted:
+	case <-time.After(time.Second):
+		t.Fatal("expected an alert to be sent")
+	}
+	if numberOfAlertsSent.Load() != 1 {
+		t.Errorf("expected only 1 alert to be sent, but %d were sent", numberOfAlertsSent.Load())
+	}
+	if externalEndpoint.NumberOfFailuresInARow != 2 {
+		t.Errorf("expected 2 failures in a row, got %d", externalEndpoint.NumberOfFailuresInARow)
+	}
+	if !externalEndpoint.Alerts[0].Triggered {
+		t.Error("expected the alert to be triggered")
+	}
 }
 
 func TestCreateExternalEndpointResultUnderEndpointMaintenanceWindow(t *testing.T) {

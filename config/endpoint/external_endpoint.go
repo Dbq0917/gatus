@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/TwiN/gatus/v5/alerting/alert"
@@ -55,6 +56,21 @@ type ExternalEndpoint struct {
 	// call, or every heartbeat tick / pushed result would see a zero value and
 	// re-send the alert, ignoring minimum-reminder-interval (#1765).
 	LastReminderSent time.Time `yaml:"-"`
+
+	// mutex protects the mutable alerting state above, including the Triggered
+	// flags of the alerts shared with the Endpoint returned by ToEndpoint, from
+	// concurrent pushed results and heartbeat checks.
+	mutex sync.Mutex
+}
+
+// Lock locks the external endpoint's mutable alerting state.
+func (externalEndpoint *ExternalEndpoint) Lock() {
+	externalEndpoint.mutex.Lock()
+}
+
+// Unlock unlocks the external endpoint's mutable alerting state.
+func (externalEndpoint *ExternalEndpoint) Unlock() {
+	externalEndpoint.mutex.Unlock()
 }
 
 // ValidateAndSetDefaults validates the ExternalEndpoint and sets the default values
@@ -98,7 +114,12 @@ func (externalEndpoint *ExternalEndpoint) Key() string {
 	return key.ConvertGroupAndNameToKey(externalEndpoint.Group, externalEndpoint.Name)
 }
 
-// ToEndpoint converts the ExternalEndpoint to an Endpoint
+// ToEndpoint converts the ExternalEndpoint to an Endpoint.
+//
+// The returned Endpoint shares the alerts and a snapshot of the counters with
+// the ExternalEndpoint. Callers that run alerting against it must hold the
+// ExternalEndpoint's lock from before this call until the state has been
+// synced back.
 func (externalEndpoint *ExternalEndpoint) ToEndpoint() *Endpoint {
 	endpoint := &Endpoint{
 		Enabled:                 externalEndpoint.Enabled,
