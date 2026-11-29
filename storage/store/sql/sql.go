@@ -259,58 +259,58 @@ func (s *Store) InsertEndpointResult(ep *endpoint.Endpoint, result *endpoint.Res
 	// First, we need to check if we need to insert a new event.
 	//
 	// A new event must be added if either of the following cases happen:
-	// 1. There is only 1 event. The total number of events for an endpoint can only be 1 if the only existing event is
-	//    of type EventStart, in which case we will have to create a new event of type EventHealthy or EventUnhealthy
-	//    based on result.Success.
-	// 2. The lastResult.Success != result.Success. This implies that the endpoint went from healthy to unhealthy or
-	//    vice versa, in which case we will have to create a new event of type EventHealthy or EventUnhealthy
-	//	  based on result.Success.
+	// 1. There is no health event (EventHealthy/EventUnhealthy) yet. This is the case for new endpoints, in which
+	//    case an event of type EventStart is also created if there are no events at all.
+	// 2. The last health event doesn't match result.Success. This implies that the endpoint went from healthy to
+	//    unhealthy or vice versa, in which case we will have to create a new event of type EventHealthy or
+	//    EventUnhealthy based on result.Success.
+	//
+	// Note that the decision is based on the last persisted health event rather than the last persisted result:
+	// if the insertion of an event failed during a previous call, basing the decision on the last result would
+	// cause the state transition to be considered already recorded and the missing event would never be
+	// backfilled. Basing it on the last health event instead guarantees that the event is backfilled exactly
+	// once on a subsequent call, without duplicating events that were already persisted.
 	numberOfEvents, err := s.getNumberOfEventsByEndpointID(tx, endpointID)
 	if err != nil {
 		// Silently fail
 		logr.Errorf("[sql.InsertEndpointResult] Failed to retrieve total number of events for endpoint with key=%s: %s", ep.Key(), err.Error())
 	}
-	if numberOfEvents == 0 {
-		// There's no events yet, which means we need to add the EventStart and the first healthy/unhealthy event
-		err = s.insertEndpointEvent(tx, endpointID, &endpoint.Event{
-			Type:      endpoint.EventStart,
-			Timestamp: result.Timestamp.Add(-50 * time.Millisecond),
-		})
-		if err != nil {
-			// Silently fail
-			logr.Errorf("[sql.InsertEndpointResult] Failed to insert event=%s for endpoint with key=%s: %s", endpoint.EventStart, ep.Key(), err.Error())
+	lastHealthEventSuccess, healthEventExists, err := s.getLastEndpointHealthEventSuccessValue(tx, endpointID)
+	if err != nil {
+		// Silently fail
+		logr.Errorf("[sql.InsertEndpointResult] Failed to retrieve last health event for endpoint with key=%s: %s", ep.Key(), err.Error())
+	} else if !healthEventExists {
+		if numberOfEvents == 0 {
+			// There's no events yet, which means we need to add the EventStart event as well
+			if err = s.insertEndpointEvent(tx, endpointID, &endpoint.Event{
+				Type:      endpoint.EventStart,
+				Timestamp: result.Timestamp.Add(-50 * time.Millisecond),
+			}); err != nil {
+				// Silently fail
+				logr.Errorf("[sql.InsertEndpointResult] Failed to insert event=%s for endpoint with key=%s: %s", endpoint.EventStart, ep.Key(), err.Error())
+			}
 		}
 		event := endpoint.NewEventFromResult(result)
 		if err = s.insertEndpointEvent(tx, endpointID, event); err != nil {
 			// Silently fail
 			logr.Errorf("[sql.InsertEndpointResult] Failed to insert event=%s for endpoint with key=%s: %s", event.Type, ep.Key(), err.Error())
 		}
-	} else {
-		// Get the success value of the previous result
-		var lastResultSuccess bool
-		if lastResultSuccess, err = s.getLastEndpointResultSuccessValue(tx, endpointID); err != nil {
+	} else if lastHealthEventSuccess != result.Success {
+		// The last persisted health event doesn't match the new result, which means that the endpoint either
+		// went from Healthy to Unhealthy or Unhealthy -> Healthy, therefore, we'll add an event to mark the
+		// change in state
+		event := endpoint.NewEventFromResult(result)
+		if err = s.insertEndpointEvent(tx, endpointID, event); err != nil {
 			// Silently fail
-			logr.Errorf("[sql.InsertEndpointResult] Failed to retrieve outcome of previous result for endpoint with key=%s: %s", ep.Key(), err.Error())
-		} else {
-			// If we managed to retrieve the outcome of the previous result, we'll compare it with the new result.
-			// If the final outcome (success or failure) of the previous and the new result aren't the same, it means
-			// that the endpoint either went from Healthy to Unhealthy or Unhealthy -> Healthy, therefore, we'll add
-			// an event to mark the change in state
-			if lastResultSuccess != result.Success {
-				event := endpoint.NewEventFromResult(result)
-				if err = s.insertEndpointEvent(tx, endpointID, event); err != nil {
-					// Silently fail
-					logr.Errorf("[sql.InsertEndpointResult] Failed to insert event=%s for endpoint with key=%s: %s", event.Type, ep.Key(), err.Error())
-				}
-			}
+			logr.Errorf("[sql.InsertEndpointResult] Failed to insert event=%s for endpoint with key=%s: %s", event.Type, ep.Key(), err.Error())
 		}
-		// Clean up old events if we're above the threshold
-		// This lets us both keep the table clean without impacting performance too much
-		// (since we're only deleting MaximumNumberOfEvents at a time instead of 1)
-		if numberOfEvents > int64(s.maximumNumberOfEvents+eventsAboveMaximumCleanUpThreshold) {
-			if err = s.deleteOldEndpointEvents(tx, endpointID); err != nil {
-				logr.Errorf("[sql.InsertEndpointResult] Failed to delete old events for endpoint with key=%s: %s", ep.Key(), err.Error())
-			}
+	}
+	// Clean up old events if we're above the threshold
+	// This lets us both keep the table clean without impacting performance too much
+	// (since we're only deleting MaximumNumberOfEvents at a time instead of 1)
+	if numberOfEvents > int64(s.maximumNumberOfEvents+eventsAboveMaximumCleanUpThreshold) {
+		if err = s.deleteOldEndpointEvents(tx, endpointID); err != nil {
+			logr.Errorf("[sql.InsertEndpointResult] Failed to delete old events for endpoint with key=%s: %s", ep.Key(), err.Error())
 		}
 	}
 	// Second, we need to insert the result.
@@ -1000,6 +1000,26 @@ func (s *Store) getLastEndpointResultSuccessValue(tx *sql.Tx, endpointID int64) 
 		return false, err
 	}
 	return success, nil
+}
+
+// getLastEndpointHealthEventSuccessValue retrieves the success value implied by the most recently persisted
+// health event (EventHealthy or EventUnhealthy) of an endpoint. The second return value reports whether such
+// an event exists at all.
+func (s *Store) getLastEndpointHealthEventSuccessValue(tx *sql.Tx, endpointID int64) (success, exists bool, err error) {
+	var eventType endpoint.EventType
+	err = tx.QueryRow(
+		"SELECT event_type FROM endpoint_events WHERE endpoint_id = $1 AND event_type IN ($2, $3) ORDER BY endpoint_event_id DESC LIMIT 1",
+		endpointID,
+		endpoint.EventHealthy,
+		endpoint.EventUnhealthy,
+	).Scan(&eventType)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	return eventType == endpoint.EventHealthy, true, nil
 }
 
 // deleteOldEndpointEvents deletes endpoint events that are no longer needed

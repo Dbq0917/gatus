@@ -465,6 +465,58 @@ func TestStore_SanityCheck(t *testing.T) {
 	}
 }
 
+// TestStore_InsertBackfillsMissingEventAfterEventInsertFailure simulates a one-time failure of the event
+// insertion and ensures that the result is still committed, that the missing event is backfilled exactly
+// once on a subsequent insert, and that no duplicate events are created
+func TestStore_InsertBackfillsMissingEventAfterEventInsertFailure(t *testing.T) {
+	store, _ := NewStore("sqlite", t.TempDir()+"/TestStore_InsertBackfillsMissingEventAfterEventInsertFailure.db", false, storage.DefaultMaximumNumberOfResults, storage.DefaultMaximumNumberOfEvents)
+	defer store.Close()
+	// Insert a first successful result, which creates the START and HEALTHY events
+	if err := store.InsertEndpointResult(&testEndpoint, &testSuccessfulResult); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	// Simulate a one-time failure of event insertions by rejecting inserts on the events table
+	if _, err := store.db.Exec("CREATE TRIGGER fail_endpoint_event_insert BEFORE INSERT ON endpoint_events BEGIN SELECT RAISE(FAIL, 'simulated event insert failure'); END;"); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	// The endpoint goes unhealthy, but the UNHEALTHY event insertion will fail.
+	// The result itself must still be committed.
+	if err := store.InsertEndpointResult(&testEndpoint, &testUnsuccessfulResult); err != nil {
+		t.Errorf("expected result to be committed even if the event insertion fails, got %v", err)
+	}
+	if _, err := store.db.Exec("DROP TRIGGER fail_endpoint_event_insert"); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	// The endpoint is still unhealthy: the missing UNHEALTHY event must be backfilled
+	if err := store.InsertEndpointResult(&testEndpoint, &testUnsuccessfulResult); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	// The endpoint is still unhealthy: no duplicate event must be created
+	if err := store.InsertEndpointResult(&testEndpoint, &testUnsuccessfulResult); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	// The endpoint recovers: a HEALTHY event must be created
+	if err := store.InsertEndpointResult(&testEndpoint, &testSuccessfulResult); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	ss, _ := store.GetEndpointStatusByKey(testEndpoint.Key(), paging.NewEndpointStatusParams().WithResults(1, 20).WithEvents(1, 20))
+	if ss == nil {
+		t.Fatalf("Store should've had key '%s', but didn't", testEndpoint.Key())
+	}
+	if len(ss.Results) != 5 {
+		t.Errorf("Endpoint '%s' should've had 5 results, got %d", ss.Name, len(ss.Results))
+	}
+	expectedEvents := []endpoint.EventType{endpoint.EventStart, endpoint.EventHealthy, endpoint.EventUnhealthy, endpoint.EventHealthy}
+	if len(ss.Events) != len(expectedEvents) {
+		t.Fatalf("Endpoint '%s' should've had %d events, got %d", ss.Name, len(expectedEvents), len(ss.Events))
+	}
+	for i, expectedEventType := range expectedEvents {
+		if ss.Events[i].Type != expectedEventType {
+			t.Errorf("Event #%d should've been of type %s, got %s", i, expectedEventType, ss.Events[i].Type)
+		}
+	}
+}
+
 // TestStore_InvalidTransaction tests what happens if an invalid transaction is passed as parameter
 func TestStore_InvalidTransaction(t *testing.T) {
 	store, _ := NewStore("sqlite", t.TempDir()+"/TestStore_InvalidTransaction.db", false, storage.DefaultMaximumNumberOfResults, storage.DefaultMaximumNumberOfEvents)
