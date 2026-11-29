@@ -27,20 +27,18 @@ func HandleAlerting(ep *endpoint.Endpoint, result *endpoint.Result, alertingConf
 func handleAlertsToTrigger(ep *endpoint.Endpoint, result *endpoint.Result, alertingConfig *alerting.Config) {
 	ep.NumberOfSuccessesInARow = 0
 	ep.NumberOfFailuresInARow++
-	// Store the current LastReminderSent time so all alert providers use the same reference time for reminder checks
-	// This is important in case there are multiple alerts: if the first one sends a reminder, it would update the value
-	// of ep.LastReminderSent (since ep is a pointer), so the second one would never send a reminder, even if it was due.
-	// By storing the value in a local variable, we ensure all alerts use the same reference
-	lastReminderSent := ep.LastReminderSent
 	for _, endpointAlert := range ep.Alerts {
+		// Each alert tracks its own failure counter so that alerts sharing an endpoint but configured with
+		// different FailureThreshold values don't interfere with one another.
+		endpointAlert.NumberOfFailuresInARow++
 		// If the alert hasn't been triggered, move to the next one
-		if !endpointAlert.IsEnabled() || endpointAlert.FailureThreshold > ep.NumberOfFailuresInARow {
+		if !endpointAlert.IsEnabled() || endpointAlert.FailureThreshold > endpointAlert.NumberOfFailuresInARow {
 			continue
 		}
 		// Determine if an initial alert should be sent
 		sendInitialAlert := !endpointAlert.Triggered
 		// Determine if a reminder should be sent
-		sendReminder := endpointAlert.Triggered && endpointAlert.MinimumReminderInterval > 0 && time.Since(lastReminderSent) >= endpointAlert.MinimumReminderInterval
+		sendReminder := endpointAlert.Triggered && endpointAlert.MinimumReminderInterval > 0 && time.Since(endpointAlert.LastReminderSent) >= endpointAlert.MinimumReminderInterval
 		// If neither initial alert nor reminder needs to be sent, skip to the next alert
 		if !sendInitialAlert && !sendReminder {
 			logr.Debugf("[watchdog.handleAlertsToTrigger] Alert for endpoint=%s with description='%s' is not due for triggering or reminding, skipping", ep.Name, endpointAlert.GetDescription())
@@ -69,7 +67,7 @@ func handleAlertsToTrigger(ep *endpoint.Endpoint, result *endpoint.Result, alert
 				if sendInitialAlert {
 					endpointAlert.Triggered = true
 				}
-				ep.LastReminderSent = time.Now()
+				endpointAlert.LastReminderSent = time.Now()
 				if err := store.Get().UpsertTriggeredEndpointAlert(ep, endpointAlert); err != nil {
 					logr.Errorf("[watchdog.handleAlertsToTrigger] Failed to persist triggered endpoint alert for endpoint with key=%s: %s", ep.Key(), err.Error())
 				}
@@ -83,6 +81,9 @@ func handleAlertsToTrigger(ep *endpoint.Endpoint, result *endpoint.Result, alert
 func handleAlertsToResolve(ep *endpoint.Endpoint, result *endpoint.Result, alertingConfig *alerting.Config) {
 	ep.NumberOfSuccessesInARow++
 	for _, endpointAlert := range ep.Alerts {
+		// A success breaks every alert's consecutive-failure streak, including alerts that haven't
+		// triggered yet, so each failure counter restarts from zero on the next unsuccessful evaluation.
+		endpointAlert.NumberOfFailuresInARow = 0
 		isStillBelowSuccessThreshold := endpointAlert.SuccessThreshold > ep.NumberOfSuccessesInARow
 		if isStillBelowSuccessThreshold && endpointAlert.IsEnabled() && endpointAlert.Triggered {
 			// Persist NumberOfSuccessesInARow
@@ -96,6 +97,7 @@ func handleAlertsToResolve(ep *endpoint.Endpoint, result *endpoint.Result, alert
 		// Even if the alert provider returns an error, we still set the alert's Triggered variable to false.
 		// Further explanation can be found on Alert's Triggered field.
 		endpointAlert.Triggered = false
+		endpointAlert.LastReminderSent = time.Time{}
 		if err := store.Get().DeleteTriggeredEndpointAlert(ep, endpointAlert); err != nil {
 			logr.Errorf("[watchdog.handleAlertsToResolve] Failed to delete persisted triggered endpoint alert for endpoint with key=%s: %s", ep.Key(), err.Error())
 		}

@@ -104,6 +104,8 @@ func (s *Store) createSQLiteSchema() error {
 		    configuration_checksum        TEXT    NOT NULL,
 		    resolve_key		              TEXT    NOT NULL,
 			number_of_successes_in_a_row  INTEGER NOT NULL,
+			number_of_failures_in_a_row   INTEGER NOT NULL DEFAULT 0,
+			last_reminder_sent            TEXT,
 			UNIQUE(endpoint_id, configuration_checksum)
 		)
 	`)
@@ -140,6 +142,9 @@ func (s *Store) createSQLiteSchema() error {
 	_, _ = s.db.Exec(`ALTER TABLE endpoint_results ADD domain_expiration INTEGER NOT NULL DEFAULT 0`)
 	// Add suite_result_id to endpoint_results table for suite endpoint linkage
 	_, _ = s.db.Exec(`ALTER TABLE endpoint_results ADD suite_result_id INTEGER REFERENCES suite_results(suite_result_id) ON DELETE CASCADE`)
+	// Per-alert throttling state so reminder cadence and failure counts survive restarts (#1765)
+	_, _ = s.db.Exec(`ALTER TABLE endpoint_alerts_triggered ADD COLUMN number_of_failures_in_a_row INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE endpoint_alerts_triggered ADD COLUMN last_reminder_sent TEXT`)
 	// Create index for suite_result_id
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS endpoint_results_suite_result_id_idx ON endpoint_results(suite_result_id)`)
 	// Note: SQLite doesn't support DROP COLUMN in older versions, so we skip this cleanup

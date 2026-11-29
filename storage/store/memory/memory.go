@@ -266,8 +266,8 @@ func (s *Store) DeleteAllSuiteStatusesNotInKeys(keys []string) int {
 // GetTriggeredEndpointAlert returns whether the triggered alert for the specified endpoint as well as the necessary information to resolve it
 //
 // Always returns that the alert does not exist for the in-memory store since it does not support persistence across restarts
-func (s *Store) GetTriggeredEndpointAlert(ep *endpoint.Endpoint, alert *alert.Alert) (exists bool, resolveKey string, numberOfSuccessesInARow int, err error) {
-	return false, "", 0, nil
+func (s *Store) GetTriggeredEndpointAlert(ep *endpoint.Endpoint, alert *alert.Alert) (exists bool, resolveKey string, numberOfSuccessesInARow int, numberOfFailuresInARow int, lastReminderSent time.Time, err error) {
+	return false, "", 0, 0, time.Time{}, nil
 }
 
 // UpsertTriggeredEndpointAlert inserts/updates a triggered alert for an endpoint

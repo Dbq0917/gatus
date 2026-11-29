@@ -7,7 +7,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/TwiN/gatus/v5/alerting/alert"
 	"github.com/TwiN/gatus/v5/config"
+	"github.com/TwiN/gatus/v5/config/endpoint"
 	"github.com/TwiN/gatus/v5/controller"
 	"github.com/TwiN/gatus/v5/metrics"
 	"github.com/TwiN/gatus/v5/storage/store"
@@ -146,16 +148,7 @@ func initializeStorage(cfg *config.Config) {
 			logr.Debugf("[main.initializeStorage] Deleted %d triggered alerts for endpoint with key=%s because their configurations have been changed or deleted", numberOfTriggeredAlertsDeleted, ep.Key())
 		}
 		for _, alert := range ep.Alerts {
-			exists, resolveKey, numberOfSuccessesInARow, err := store.Get().GetTriggeredEndpointAlert(ep, alert)
-			if err != nil {
-				logr.Errorf("[main.initializeStorage] Failed to get triggered alert for endpoint with key=%s: %s", ep.Key(), err.Error())
-				continue
-			}
-			if exists {
-				alert.Triggered, alert.ResolveKey = true, resolveKey
-				ep.NumberOfSuccessesInARow, ep.NumberOfFailuresInARow = numberOfSuccessesInARow, alert.FailureThreshold
-				numberOfPersistedTriggeredAlertsLoaded++
-			}
+			numberOfPersistedTriggeredAlertsLoaded += restoreTriggeredAlertState(ep, alert)
 		}
 	}
 	for _, ee := range cfg.ExternalEndpoints {
@@ -171,17 +164,9 @@ func initializeStorage(cfg *config.Config) {
 			logr.Debugf("[main.initializeStorage] Deleted %d triggered alerts for endpoint with key=%s because their configurations have been changed or deleted", numberOfTriggeredAlertsDeleted, ee.Key())
 		}
 		for _, alert := range ee.Alerts {
-			exists, resolveKey, numberOfSuccessesInARow, err := store.Get().GetTriggeredEndpointAlert(convertedEndpoint, alert)
-			if err != nil {
-				logr.Errorf("[main.initializeStorage] Failed to get triggered alert for endpoint with key=%s: %s", ee.Key(), err.Error())
-				continue
-			}
-			if exists {
-				alert.Triggered, alert.ResolveKey = true, resolveKey
-				ee.NumberOfSuccessesInARow, ee.NumberOfFailuresInARow = numberOfSuccessesInARow, alert.FailureThreshold
-				numberOfPersistedTriggeredAlertsLoaded++
-			}
+			numberOfPersistedTriggeredAlertsLoaded += restoreTriggeredAlertState(convertedEndpoint, alert)
 		}
+		ee.NumberOfSuccessesInARow, ee.NumberOfFailuresInARow = convertedEndpoint.NumberOfSuccessesInARow, convertedEndpoint.NumberOfFailuresInARow
 	}
 	// Load persisted triggered alerts for suite endpoints
 	for _, suite := range cfg.Suites {
@@ -197,22 +182,41 @@ func initializeStorage(cfg *config.Config) {
 				logr.Debugf("[main.initializeStorage] Deleted %d triggered alerts for suite endpoint with key=%s because their configurations have been changed or deleted", numberOfTriggeredAlertsDeleted, ep.Key())
 			}
 			for _, alert := range ep.Alerts {
-				exists, resolveKey, numberOfSuccessesInARow, err := store.Get().GetTriggeredEndpointAlert(ep, alert)
-				if err != nil {
-					logr.Errorf("[main.initializeStorage] Failed to get triggered alert for suite endpoint with key=%s: %s", ep.Key(), err.Error())
-					continue
-				}
-				if exists {
-					alert.Triggered, alert.ResolveKey = true, resolveKey
-					ep.NumberOfSuccessesInARow, ep.NumberOfFailuresInARow = numberOfSuccessesInARow, alert.FailureThreshold
-					numberOfPersistedTriggeredAlertsLoaded++
-				}
+				numberOfPersistedTriggeredAlertsLoaded += restoreTriggeredAlertState(ep, alert)
 			}
 		}
 	}
 	if numberOfPersistedTriggeredAlertsLoaded > 0 {
 		logr.Infof("[main.initializeStorage] Loaded %d persisted triggered alerts", numberOfPersistedTriggeredAlertsLoaded)
 	}
+}
+
+// restoreTriggeredAlertState loads the persisted runtime state of a triggered alert back into memory after a
+// restart. Each alert keeps its own failure counter and reminder clock, so:
+//   - reminder cadence resumes from the last sent notification rather than resetting to zero;
+//   - alerts sharing an endpoint but using different FailureThreshold values no longer overwrite each other.
+//
+// It returns 1 when persisted state was found and restored, 0 otherwise.
+func restoreTriggeredAlertState(ep *endpoint.Endpoint, alrt *alert.Alert) int {
+	exists, resolveKey, numberOfSuccessesInARow, numberOfFailuresInARow, lastReminderSent, err := store.Get().GetTriggeredEndpointAlert(ep, alrt)
+	if err != nil {
+		logr.Errorf("[main.restoreTriggeredAlertState] Failed to get triggered alert for endpoint with key=%s: %s", ep.Key(), err.Error())
+		return 0
+	}
+	if !exists {
+		return 0
+	}
+	alrt.Triggered = true
+	alrt.ResolveKey = resolveKey
+	alrt.NumberOfFailuresInARow = numberOfFailuresInARow
+	alrt.LastReminderSent = lastReminderSent
+	ep.NumberOfSuccessesInARow = numberOfSuccessesInARow
+	// The endpoint-level failure counter must be at least as high as the most demanding restored alert's
+	// counter; when multiple alerts are triggered, keep the maximum so none of them gets re-evaluated from zero.
+	if numberOfFailuresInARow > ep.NumberOfFailuresInARow {
+		ep.NumberOfFailuresInARow = numberOfFailuresInARow
+	}
+	return 1
 }
 
 func closeTunnels(cfg *config.Config) {

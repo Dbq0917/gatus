@@ -439,20 +439,28 @@ func (s *Store) DeleteAllEndpointStatusesNotInKeys(keys []string) int {
 }
 
 // GetTriggeredEndpointAlert returns whether the triggered alert for the specified endpoint as well as the necessary information to resolve it
-func (s *Store) GetTriggeredEndpointAlert(ep *endpoint.Endpoint, alert *alert.Alert) (exists bool, resolveKey string, numberOfSuccessesInARow int, err error) {
+func (s *Store) GetTriggeredEndpointAlert(ep *endpoint.Endpoint, alert *alert.Alert) (exists bool, resolveKey string, numberOfSuccessesInARow int, numberOfFailuresInARow int, lastReminderSent time.Time, err error) {
 	//logr.Debugf("[sql.GetTriggeredEndpointAlert] Getting triggered alert with checksum=%s for endpoint with key=%s", alert.Checksum(), ep.Key())
+	var lastReminderSentAsString *string
 	err = s.db.QueryRow(
-		"SELECT resolve_key, number_of_successes_in_a_row FROM endpoint_alerts_triggered WHERE endpoint_id = (SELECT endpoint_id FROM endpoints WHERE endpoint_key = $1 LIMIT 1) AND configuration_checksum = $2",
+		"SELECT resolve_key, number_of_successes_in_a_row, number_of_failures_in_a_row, last_reminder_sent FROM endpoint_alerts_triggered WHERE endpoint_id = (SELECT endpoint_id FROM endpoints WHERE endpoint_key = $1 LIMIT 1) AND configuration_checksum = $2",
 		ep.Key(),
 		alert.Checksum(),
-	).Scan(&resolveKey, &numberOfSuccessesInARow)
+	).Scan(&resolveKey, &numberOfSuccessesInARow, &numberOfFailuresInARow, &lastReminderSentAsString)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return false, "", 0, nil
+			return false, "", 0, 0, time.Time{}, nil
 		}
-		return false, "", 0, err
+		return false, "", 0, 0, time.Time{}, err
 	}
-	return true, resolveKey, numberOfSuccessesInARow, nil
+	if lastReminderSentAsString != nil && *lastReminderSentAsString != "" {
+		if parsedTime, parseErr := time.Parse(time.RFC3339Nano, *lastReminderSentAsString); parseErr == nil {
+			lastReminderSent = parsedTime
+		} else {
+			logr.Errorf("[sql.GetTriggeredEndpointAlert] Failed to parse last_reminder_sent=%s for endpoint with key=%s: %s", *lastReminderSentAsString, ep.Key(), parseErr.Error())
+		}
+	}
+	return true, resolveKey, numberOfSuccessesInARow, numberOfFailuresInARow, lastReminderSent, nil
 }
 
 // UpsertTriggeredEndpointAlert inserts/updates a triggered alert for an endpoint
@@ -481,16 +489,20 @@ func (s *Store) UpsertTriggeredEndpointAlert(ep *endpoint.Endpoint, triggeredAle
 	}
 	_, err = tx.Exec(
 		`
-			INSERT INTO endpoint_alerts_triggered (endpoint_id, configuration_checksum, resolve_key, number_of_successes_in_a_row) 
-			VALUES ($1, $2, $3, $4)
+			INSERT INTO endpoint_alerts_triggered (endpoint_id, configuration_checksum, resolve_key, number_of_successes_in_a_row, number_of_failures_in_a_row, last_reminder_sent)
+			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT(endpoint_id, configuration_checksum) DO UPDATE SET
 				resolve_key = $3,
-				number_of_successes_in_a_row = $4
+				number_of_successes_in_a_row = $4,
+				number_of_failures_in_a_row = $5,
+				last_reminder_sent = $6
 		`,
 		endpointID,
 		triggeredAlert.Checksum(),
 		triggeredAlert.ResolveKey,
-		ep.NumberOfSuccessesInARow, // We only persist NumberOfSuccessesInARow, because all alerts in this table are already triggered
+		ep.NumberOfSuccessesInARow,
+		triggeredAlert.NumberOfFailuresInARow,
+		triggeredAlert.LastReminderSent.UTC().Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		_ = tx.Rollback()

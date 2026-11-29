@@ -104,6 +104,8 @@ func (s *Store) createPostgresSchema() error {
 		    configuration_checksum        TEXT      NOT NULL,
 		    resolve_key		              TEXT      NOT NULL,
 			number_of_successes_in_a_row  INTEGER   NOT NULL,
+			number_of_failures_in_a_row   INTEGER   NOT NULL DEFAULT 0,
+			last_reminder_sent            TEXT,
 			UNIQUE(endpoint_id, configuration_checksum)
 		)
 	`)
@@ -118,6 +120,9 @@ func (s *Store) createPostgresSchema() error {
 	_, _ = s.db.Exec(`ALTER TABLE endpoint_results ADD IF NOT EXISTS domain_expiration BIGINT NOT NULL DEFAULT 0`)
 	// Add suite_result_id to endpoint_results table for suite endpoint linkage
 	_, _ = s.db.Exec(`ALTER TABLE endpoint_results ADD COLUMN IF NOT EXISTS suite_result_id BIGINT REFERENCES suite_results(suite_result_id) ON DELETE CASCADE`)
+	// Per-alert throttling state so reminder cadence and failure counts survive restarts (#1765)
+	_, _ = s.db.Exec(`ALTER TABLE endpoint_alerts_triggered ADD COLUMN IF NOT EXISTS number_of_failures_in_a_row INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE endpoint_alerts_triggered ADD COLUMN IF NOT EXISTS last_reminder_sent TEXT`)
 	// Create index for suite_result_id
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS endpoint_results_suite_result_id_idx ON endpoint_results(suite_result_id)`)
 	// Create index for endpoint_result_conditions

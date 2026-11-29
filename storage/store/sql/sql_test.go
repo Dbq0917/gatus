@@ -733,20 +733,22 @@ func TestTriggeredEndpointAlertsPersistence(t *testing.T) {
 	ep := testEndpoint
 	ep.NumberOfSuccessesInARow = 0
 	alrt := &alert.Alert{
-		Type:             alert.TypePagerDuty,
-		Enabled:          &yes,
-		FailureThreshold: 4,
-		SuccessThreshold: 2,
-		Description:      &desc,
-		SendOnResolved:   &yes,
-		Triggered:        true,
-		ResolveKey:       "1234567",
+		Type:                   alert.TypePagerDuty,
+		Enabled:                &yes,
+		FailureThreshold:       4,
+		SuccessThreshold:       2,
+		Description:            &desc,
+		SendOnResolved:         &yes,
+		Triggered:              true,
+		ResolveKey:             "1234567",
+		NumberOfFailuresInARow: 4,
+		LastReminderSent:       time.Date(2026, 11, 30, 2, 12, 0, 0, time.UTC),
 	}
 	// Alert just triggered, so NumberOfSuccessesInARow is 0
 	if err := store.UpsertTriggeredEndpointAlert(&ep, alrt); err != nil {
 		t.Fatal("expected no error, got", err.Error())
 	}
-	exists, resolveKey, numberOfSuccessesInARow, err := store.GetTriggeredEndpointAlert(&ep, alrt)
+	exists, resolveKey, numberOfSuccessesInARow, numberOfFailuresInARow, lastReminderSent, err := store.GetTriggeredEndpointAlert(&ep, alrt)
 	if err != nil {
 		t.Fatal("expected no error, got", err.Error())
 	}
@@ -759,12 +761,18 @@ func TestTriggeredEndpointAlertsPersistence(t *testing.T) {
 	if numberOfSuccessesInARow != ep.NumberOfSuccessesInARow {
 		t.Errorf("expected persisted NumberOfSuccessesInARow to be %d, got %d", ep.NumberOfSuccessesInARow, numberOfSuccessesInARow)
 	}
+	if numberOfFailuresInARow != alrt.NumberOfFailuresInARow {
+		t.Errorf("expected persisted NumberOfFailuresInARow to be %d, got %d", alrt.NumberOfFailuresInARow, numberOfFailuresInARow)
+	}
+	if !lastReminderSent.Equal(alrt.LastReminderSent) {
+		t.Errorf("expected persisted LastReminderSent to be %s, got %s", alrt.LastReminderSent, lastReminderSent)
+	}
 	// Endpoint just had a successful evaluation, so NumberOfSuccessesInARow is now 1
 	ep.NumberOfSuccessesInARow++
 	if err := store.UpsertTriggeredEndpointAlert(&ep, alrt); err != nil {
 		t.Fatal("expected no error, got", err.Error())
 	}
-	exists, resolveKey, numberOfSuccessesInARow, err = store.GetTriggeredEndpointAlert(&ep, alrt)
+	exists, resolveKey, numberOfSuccessesInARow, numberOfFailuresInARow, lastReminderSent, err = store.GetTriggeredEndpointAlert(&ep, alrt)
 	if err != nil {
 		t.Error("expected no error, got", err.Error())
 	}
@@ -777,13 +785,19 @@ func TestTriggeredEndpointAlertsPersistence(t *testing.T) {
 	if numberOfSuccessesInARow != ep.NumberOfSuccessesInARow {
 		t.Errorf("expected persisted NumberOfSuccessesInARow to be %d, got %d", ep.NumberOfSuccessesInARow, numberOfSuccessesInARow)
 	}
+	if numberOfFailuresInARow != alrt.NumberOfFailuresInARow {
+		t.Errorf("expected persisted NumberOfFailuresInARow to be %d, got %d", alrt.NumberOfFailuresInARow, numberOfFailuresInARow)
+	}
+	if !lastReminderSent.Equal(alrt.LastReminderSent) {
+		t.Errorf("expected persisted LastReminderSent to be %s, got %s", alrt.LastReminderSent, lastReminderSent)
+	}
 	// Simulate the endpoint having another successful evaluation, which means the alert is now resolved,
 	// and we should delete the triggered alert from the store
 	ep.NumberOfSuccessesInARow++
 	if err := store.DeleteTriggeredEndpointAlert(&ep, alrt); err != nil {
 		t.Fatal("expected no error, got", err.Error())
 	}
-	exists, _, _, err = store.GetTriggeredEndpointAlert(&ep, alrt)
+	exists, _, _, _, _, err = store.GetTriggeredEndpointAlert(&ep, alrt)
 	if err != nil {
 		t.Error("expected no error, got", err.Error())
 	}
@@ -822,26 +836,26 @@ func TestStore_DeleteAllTriggeredAlertsNotInChecksumsByEndpoint(t *testing.T) {
 	if err := store.UpsertTriggeredEndpointAlert(&ep2, &alert3); err != nil {
 		t.Fatal("expected no error, got", err.Error())
 	}
-	if exists, _, _, _ := store.GetTriggeredEndpointAlert(&ep1, &alert1); !exists {
+	if exists, _, _, _, _, _ := store.GetTriggeredEndpointAlert(&ep1, &alert1); !exists {
 		t.Error("expected alert1 to have been deleted")
 	}
-	if exists, _, _, _ := store.GetTriggeredEndpointAlert(&ep1, &alert2); !exists {
+	if exists, _, _, _, _, _ := store.GetTriggeredEndpointAlert(&ep1, &alert2); !exists {
 		t.Error("expected alert2 to exist for ep1")
 	}
-	if exists, _, _, _ := store.GetTriggeredEndpointAlert(&ep2, &alert3); !exists {
+	if exists, _, _, _, _, _ := store.GetTriggeredEndpointAlert(&ep2, &alert3); !exists {
 		t.Error("expected alert3 to exist for ep2")
 	}
 	// Now we simulate the alert configuration being updated, and the alert being resolved
 	if deleted := store.DeleteAllTriggeredAlertsNotInChecksumsByEndpoint(&ep1, []string{alert2.Checksum()}); deleted != 1 {
 		t.Errorf("expected 1 triggered alert to be deleted, got %d", deleted)
 	}
-	if exists, _, _, _ := store.GetTriggeredEndpointAlert(&ep1, &alert1); exists {
+	if exists, _, _, _, _, _ := store.GetTriggeredEndpointAlert(&ep1, &alert1); exists {
 		t.Error("expected alert1 to have been deleted")
 	}
-	if exists, _, _, _ := store.GetTriggeredEndpointAlert(&ep1, &alert2); !exists {
+	if exists, _, _, _, _, _ := store.GetTriggeredEndpointAlert(&ep1, &alert2); !exists {
 		t.Error("expected alert2 to exist for ep1")
 	}
-	if exists, _, _, _ := store.GetTriggeredEndpointAlert(&ep2, &alert3); !exists {
+	if exists, _, _, _, _, _ := store.GetTriggeredEndpointAlert(&ep2, &alert3); !exists {
 		t.Error("expected alert3 to exist for ep2")
 	}
 	// Now let's just assume all alerts for ep1 were removed
@@ -849,8 +863,78 @@ func TestStore_DeleteAllTriggeredAlertsNotInChecksumsByEndpoint(t *testing.T) {
 		t.Errorf("expected 1 triggered alert to be deleted, got %d", deleted)
 	}
 	// Make sure the alert for ep2 still exists
-	if exists, _, _, _ := store.GetTriggeredEndpointAlert(&ep2, &alert3); !exists {
+	if exists, _, _, _, _, _ := store.GetTriggeredEndpointAlert(&ep2, &alert3); !exists {
 		t.Error("expected alert3 to exist for ep2")
+	}
+}
+
+// TestTriggeredEndpointAlertsPersistPerAlertState simulates a restart for an endpoint with two triggered
+// alerts sharing a webhook but configured with different FailureThreshold values (#1765). Each alert must
+// round-trip its own failure counter and reminder clock, so after the restart:
+//   - neither alert loses its independent threshold (the old code overwrote one with the other's threshold);
+//   - reminder cadence resumes from the persisted LastReminderSent instead of resetting to zero.
+func TestTriggeredEndpointAlertsPersistPerAlertState(t *testing.T) {
+	store, _ := NewStore("sqlite", t.TempDir()+"/TestTriggeredEndpointAlertsPersistPerAlertState.db", false, storage.DefaultMaximumNumberOfResults, storage.DefaultMaximumNumberOfEvents)
+	defer store.Close()
+	yes, descA, descB := true, "threshold-10", "threshold-3"
+	ep := testEndpoint
+	ep.Name = "per-alert-state"
+	alertWithThreshold10 := &alert.Alert{
+		Type:                   alert.TypeCustom,
+		Enabled:                &yes,
+		FailureThreshold:       10,
+		SuccessThreshold:       2,
+		Description:            &descA,
+		SendOnResolved:         &yes,
+		Triggered:              true,
+		NumberOfFailuresInARow: 12,
+		LastReminderSent:       time.Date(2026, 11, 30, 2, 12, 0, 0, time.UTC),
+	}
+	alertWithThreshold3 := &alert.Alert{
+		Type:                   alert.TypeCustom,
+		Enabled:                &yes,
+		FailureThreshold:       3,
+		SuccessThreshold:       2,
+		Description:            &descB,
+		SendOnResolved:         &yes,
+		Triggered:              true,
+		NumberOfFailuresInARow: 5,
+		LastReminderSent:       time.Date(2026, 11, 30, 3, 0, 0, 0, time.UTC),
+	}
+	if err := store.UpsertTriggeredEndpointAlert(&ep, alertWithThreshold10); err != nil {
+		t.Fatal("expected no error, got", err.Error())
+	}
+	if err := store.UpsertTriggeredEndpointAlert(&ep, alertWithThreshold3); err != nil {
+		t.Fatal("expected no error, got", err.Error())
+	}
+	// Simulate a restart: fresh alert structs are built from configuration, then state is loaded back.
+	restoredAlert10 := &alert.Alert{Type: alert.TypeCustom, Enabled: &yes, FailureThreshold: 10, SuccessThreshold: 2, Description: &descA, SendOnResolved: &yes}
+	restoredAlert3 := &alert.Alert{Type: alert.TypeCustom, Enabled: &yes, FailureThreshold: 3, SuccessThreshold: 2, Description: &descB, SendOnResolved: &yes}
+	exists, _, _, failures10, reminder10, err := store.GetTriggeredEndpointAlert(&ep, restoredAlert10)
+	if err != nil {
+		t.Fatal("expected no error, got", err.Error())
+	}
+	if !exists {
+		t.Fatal("expected the threshold-10 alert to still be triggered after restart")
+	}
+	if failures10 != 12 {
+		t.Errorf("expected threshold-10 alert to restore 12 failures in a row, got %d", failures10)
+	}
+	if !reminder10.Equal(alertWithThreshold10.LastReminderSent) {
+		t.Errorf("expected threshold-10 alert reminder clock %s, got %s", alertWithThreshold10.LastReminderSent, reminder10)
+	}
+	exists, _, _, failures3, reminder3, err := store.GetTriggeredEndpointAlert(&ep, restoredAlert3)
+	if err != nil {
+		t.Fatal("expected no error, got", err.Error())
+	}
+	if !exists {
+		t.Fatal("expected the threshold-3 alert to still be triggered after restart")
+	}
+	if failures3 != 5 {
+		t.Errorf("expected threshold-3 alert to restore 5 failures in a row, got %d", failures3)
+	}
+	if !reminder3.Equal(alertWithThreshold3.LastReminderSent) {
+		t.Errorf("expected threshold-3 alert reminder clock %s, got %s", alertWithThreshold3.LastReminderSent, reminder3)
 	}
 }
 

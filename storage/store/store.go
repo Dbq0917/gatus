@@ -56,7 +56,7 @@ type Store interface {
 	DeleteAllSuiteStatusesNotInKeys(keys []string) int
 
 	// GetTriggeredEndpointAlert returns whether the triggered alert for the specified endpoint as well as the necessary information to resolve it
-	GetTriggeredEndpointAlert(ep *endpoint.Endpoint, alert *alert.Alert) (exists bool, resolveKey string, numberOfSuccessesInARow int, err error)
+	GetTriggeredEndpointAlert(ep *endpoint.Endpoint, alert *alert.Alert) (exists bool, resolveKey string, numberOfSuccessesInARow int, numberOfFailuresInARow int, lastReminderSent time.Time, err error)
 
 	// UpsertTriggeredEndpointAlert inserts/updates a triggered alert for an endpoint
 	// Used for persistence of triggered alerts across application restarts

@@ -70,6 +70,16 @@ type Alert struct {
 	// some reason, the alert provider always returns errors when trying to send the resolved notification
 	// (SendOnResolved).
 	Triggered bool `yaml:"-"`
+
+	// NumberOfFailuresInARow is the number of consecutive unsuccessful evaluations seen by this alert.
+	// It is tracked per alert rather than per endpoint so that alerts sharing an endpoint but configured
+	// with different FailureThreshold values don't overwrite each other's state across restarts.
+	NumberOfFailuresInARow int `yaml:"-" json:"-"`
+
+	// LastReminderSent is the time at which the initial alert or the last reminder was sent for this alert.
+	// Tracking it per alert (and persisting it) ensures that each alert keeps its own reminder cadence and
+	// that the cadence survives application restarts instead of resetting to zero.
+	LastReminderSent time.Time `yaml:"-" json:"-"`
 }
 
 // ValidateAndSetDefaults validates the alert's configuration and sets the default value of fields that have one
