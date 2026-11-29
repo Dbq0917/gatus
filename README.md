@@ -2935,6 +2935,17 @@ security:
 
 Confused? Read [Securing Gatus with OIDC using Auth0](https://twin.sh/articles/56/securing-gatus-with-oidc-using-auth0).
 
+Sessions are stored in a shared backend rather than in each process's memory, so multiple instances recognize each
+other's session tokens and rolling restarts do not force users to log in again:
+
+- With `storage.type` set to `sqlite` or `postgres`, sessions are persisted in the same database in a `sessions`
+  table. Only the SHA-256 hash of each session token is stored, never the raw token.
+- With the default `memory` storage, sessions are kept in memory and only survive within a single instance.
+- Sessions carry the `session-ttl` expiration and are purged automatically. Calling `POST /oidc/logout` deletes the
+  session immediately; invalidating every session of a user (e.g. after a password change) is supported through
+  `SessionManager.InvalidateSubject`.
+- Token validation uses a short-lived local cache, so the shared database is not queried on every request.
+
 
 ### TLS Encryption
 Gatus supports basic encryption with TLS. To enable this, certificate files in PEM format have to be provided.

@@ -23,7 +23,24 @@ type Config struct {
 	Basic *BasicConfig `yaml:"basic,omitempty"`
 	OIDC  *OIDCConfig  `yaml:"oidc,omitempty"`
 
-	gate *g8.Gate
+	gate           *g8.Gate
+	sessionManager *SessionManager
+}
+
+// SetSessionManager injects the shared session store used to validate and
+// invalidate sessions across instances. Must be called before the handlers are
+// registered when OIDC authentication is enabled.
+func (c *Config) SetSessionManager(manager *SessionManager) {
+	c.sessionManager = manager
+	if c.OIDC != nil {
+		c.OIDC.sessionManager = manager
+	}
+}
+
+// SessionManager returns the manager backing session validation, or nil when
+// sessions have not been configured (e.g. basic auth deployments).
+func (c *Config) SessionManager() *SessionManager {
+	return c.sessionManager
 }
 
 // ValidateAndSetDefaults returns whether the security configuration is valid or not and sets default values.
@@ -40,9 +57,47 @@ func (c *Config) RegisterHandlers(router fiber.Router) error {
 		}
 		router.All("/oidc/login", c.OIDC.loginHandler)
 		router.All("/authorization-code/callback", adaptor.HTTPHandlerFunc(c.OIDC.callbackHandler))
-		logr.Infof("[security.RegisterHandlers] Registered OIDC routes (/oidc/login, /authorization-code/callback)")
+		router.All("/oidc/logout", c.logoutHandler)
+		logr.Infof("[security.RegisterHandlers] Registered OIDC routes (/oidc/login, /authorization-code/callback, /oidc/logout)")
 	}
 	return nil
+}
+
+// logoutHandler invalidates the caller's session in the shared store and clears
+// the session cookie. Registering it before the protected middleware means the
+// endpoint itself does not require a valid session, but a valid cookie is still
+// invalidated when present.
+func (c *Config) logoutHandler(ctx *fiber.Ctx) error {
+	token := c.extractSessionToken(ctx)
+	if c.sessionManager != nil && len(token) > 0 {
+		if err := c.sessionManager.Logout(token); err != nil {
+			logr.Errorf("[security.logoutHandler] Failed to invalidate session: %s", err.Error())
+		}
+	}
+	ctx.Cookie(&fiber.Cookie{
+		Name:     cookieNameSession,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HTTPOnly: true,
+		SameSite: "strict",
+	})
+	return ctx.Status(fiber.StatusOK).SendString("logged out")
+}
+
+// extractSessionToken returns the raw session token carried by the request
+// cookie, or an empty string when the cookie is absent.
+func (c *Config) extractSessionToken(ctx *fiber.Ctx) string {
+	request, err := adaptor.ConvertRequest(ctx, false)
+	if err != nil {
+		logr.Errorf("[security.extractSessionToken] Unexpected error converting request: %v", err)
+		return ""
+	}
+	sessionCookie, err := request.Cookie(cookieNameSession)
+	if err != nil {
+		return ""
+	}
+	return sessionCookie.Value
 }
 
 // ApplySecurityMiddleware applies an authentication middleware to the router passed.
@@ -51,7 +106,7 @@ func (c *Config) ApplySecurityMiddleware(router fiber.Router) error {
 	if c.OIDC != nil {
 		// We're going to use g8 for session handling
 		clientProvider := g8.NewClientProvider(func(token string) *g8.Client {
-			if _, exists := sessions.Get(token); exists {
+			if c.sessionManager != nil && c.sessionManager.IsValid(token) {
 				return g8.NewClient(token)
 			}
 			return nil
@@ -109,13 +164,13 @@ func (c *Config) IsAuthenticated(ctx *fiber.Ctx) bool {
 			logr.Debug("[security.IsAuthenticated] No session token found in request")
 			return false
 		}
-		_, hasSession := sessions.Get(token)
-		if hasSession {
+		isValid := c.sessionManager != nil && c.sessionManager.IsValid(token)
+		if isValid {
 			logr.Debug("[security.IsAuthenticated] Active session found")
 		} else {
 			logr.Debug("[security.IsAuthenticated] Session token expired or invalid")
 		}
-		return hasSession
+		return isValid
 	}
 	return false
 }

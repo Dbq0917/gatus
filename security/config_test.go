@@ -5,9 +5,58 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/TwiN/gatus/v5/security/session/memory"
 	"github.com/gofiber/fiber/v2"
 	"golang.org/x/oauth2"
 )
+
+func TestConfig_LogoutHandler(t *testing.T) {
+	c := &Config{
+		OIDC: &OIDCConfig{
+			IssuerURL:       "https://sso.gatus.io/",
+			RedirectURL:     "http://localhost:80/authorization-code/callback",
+			Scopes:          []string{"openid"},
+			AllowedSubjects: []string{"user1@example.com"},
+			SessionTTL:      DefaultOIDCSessionTTL,
+		},
+	}
+	c.SetSessionManager(NewSessionManager(memory.NewStore()))
+	token, err := c.SessionManager().Create("user1@example.com", DefaultOIDCSessionTTL)
+	if err != nil {
+		t.Fatalf("Create failed: %s", err)
+	}
+	app := fiber.New()
+	if err := c.RegisterHandlers(app); err != nil {
+		t.Fatalf("RegisterHandlers failed: %s", err)
+	}
+	// The session must be valid before logging out.
+	if !c.SessionManager().IsValid(token) {
+		t.Fatal("expected the session to be valid before logout")
+	}
+	request := httptest.NewRequest("POST", "/oidc/logout", http.NoBody)
+	request.AddCookie(&http.Cookie{Name: cookieNameSession, Value: token})
+	response, err := app.Test(request)
+	if err != nil {
+		t.Fatalf("request failed: %s", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Errorf("expected status 200, got %d", response.StatusCode)
+	}
+	// The shared store must reject the token immediately after logout.
+	if c.SessionManager().IsValid(token) {
+		t.Error("expected the session to be invalid after logout")
+	}
+	// The response must clear the session cookie.
+	var cleared bool
+	for _, cookie := range response.Cookies() {
+		if cookie.Name == cookieNameSession && cookie.MaxAge < 0 {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Error("expected the response to clear the session cookie")
+	}
+}
 
 func TestConfig_ValidateAndSetDefaults(t *testing.T) {
 	validBasicConfig := &BasicConfig{

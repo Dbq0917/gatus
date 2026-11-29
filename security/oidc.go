@@ -28,8 +28,9 @@ type OIDCConfig struct {
 	AllowedSubjects []string      `yaml:"allowed-subjects"` // e.g. ["user1@example.com"]. If empty, all subjects are allowed
 	SessionTTL      time.Duration `yaml:"session-ttl"`      // e.g. 8h. Defaults to 8 hours
 
-	oauth2Config oauth2.Config
-	verifier     *oidc.IDTokenVerifier
+	oauth2Config   oauth2.Config
+	verifier       *oidc.IDTokenVerifier
+	sessionManager *SessionManager
 }
 
 // ValidateAndSetDefaults returns whether the OIDC configuration is valid and sets default values.
@@ -162,8 +163,12 @@ func (c *OIDCConfig) callbackHandler(w http.ResponseWriter, r *http.Request) { /
 
 func (c *OIDCConfig) setSessionCookie(w http.ResponseWriter, idToken *oidc.IDToken) {
 	// At this point, the user has been confirmed. All that's left to do is create a session.
-	sessionID := uuid.NewString()
-	sessions.SetWithTTL(sessionID, idToken.Subject, c.SessionTTL)
+	sessionID, err := c.sessionManager.Create(idToken.Subject, c.SessionTTL)
+	if err != nil {
+		logr.Errorf("[security.OIDCConfig.setSessionCookie] Failed to create session for subject: %s", err.Error())
+		http.Error(w, "failed to create session", http.StatusInternalServerError)
+		return
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieNameSession,
 		Value:    sessionID,

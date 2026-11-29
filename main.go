@@ -10,6 +10,11 @@ import (
 	"github.com/TwiN/gatus/v5/config"
 	"github.com/TwiN/gatus/v5/controller"
 	"github.com/TwiN/gatus/v5/metrics"
+	"github.com/TwiN/gatus/v5/security"
+	"github.com/TwiN/gatus/v5/security/session"
+	sessionmemory "github.com/TwiN/gatus/v5/security/session/memory"
+	sessionsql "github.com/TwiN/gatus/v5/security/session/sql"
+	"github.com/TwiN/gatus/v5/storage"
 	"github.com/TwiN/gatus/v5/storage/store"
 	"github.com/TwiN/gatus/v5/watchdog"
 	"github.com/TwiN/logr"
@@ -32,6 +37,7 @@ func main() {
 		panic(err)
 	}
 	initializeStorage(cfg)
+	initializeSessions(cfg)
 	start(cfg)
 	// Wait for termination signal
 	signalChannel := make(chan os.Signal, 1)
@@ -48,6 +54,29 @@ func main() {
 	logr.Info("Shutting down")
 }
 
+// initializeSessions wires the shared session store into the security
+// configuration. When the metrics store is backed by SQL, sessions are stored
+// in the same database so that sessions survive restarts and are shared across
+// every instance pointing at that database. Otherwise, an in-memory store is
+// used (single-instance deployments and tests).
+func initializeSessions(cfg *config.Config) {
+	if cfg.Security == nil || cfg.Security.OIDC == nil {
+		return
+	}
+	var sessionStore session.Store
+	switch cfg.Storage.Type {
+	case storage.TypeSQLite, storage.TypePostgres:
+		store, err := sessionsql.NewStore(string(cfg.Storage.Type), cfg.Storage.Path)
+		if err != nil {
+			panic("failed to initialize shared session store: " + err.Error())
+		}
+		sessionStore = store
+	default:
+		sessionStore = sessionmemory.NewStore()
+	}
+	cfg.Security.SetSessionManager(security.NewSessionManager(sessionStore))
+}
+
 func start(cfg *config.Config) {
 	go controller.Handle(cfg)
 	metrics.InitializePrometheusMetrics(cfg, nil)
@@ -60,6 +89,11 @@ func stop(cfg *config.Config) {
 	controller.Shutdown()
 	metrics.UnregisterPrometheusMetrics()
 	closeTunnels(cfg)
+	if cfg.Security != nil && cfg.Security.OIDC != nil && cfg.Security.SessionManager() != nil {
+		if err := cfg.Security.SessionManager().Close(); err != nil {
+			logr.Errorf("Failed to close session manager: %s", err.Error())
+		}
+	}
 }
 
 func save() {

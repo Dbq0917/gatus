@@ -6,8 +6,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TwiN/gatus/v5/security/session/memory"
 	"github.com/coreos/go-oidc/v3/oidc"
 )
+
+// newTestSessionManager returns a SessionManager backed by an isolated
+// in-memory store for use in tests.
+func newTestSessionManager() *SessionManager {
+	return NewSessionManager(memory.NewStore())
+}
 
 func TestOIDCConfig_ValidateAndSetDefaults(t *testing.T) {
 	c := &OIDCConfig{
@@ -66,7 +73,7 @@ func TestOIDCConfig_callbackHandler(t *testing.T) {
 }
 
 func TestOIDCConfig_setSessionCookie(t *testing.T) {
-	c := &OIDCConfig{}
+	c := &OIDCConfig{SessionTTL: DefaultOIDCSessionTTL, sessionManager: newTestSessionManager()}
 	responseRecorder := httptest.NewRecorder()
 	c.setSessionCookie(responseRecorder, &oidc.IDToken{Subject: "test@example.com"})
 	if len(responseRecorder.Result().Cookies()) == 0 {
@@ -76,7 +83,7 @@ func TestOIDCConfig_setSessionCookie(t *testing.T) {
 
 func TestOIDCConfig_setSessionCookieWithCustomTTL(t *testing.T) {
 	customTTL := 30 * time.Minute
-	c := &OIDCConfig{SessionTTL: customTTL}
+	c := &OIDCConfig{SessionTTL: customTTL, sessionManager: newTestSessionManager()}
 	responseRecorder := httptest.NewRecorder()
 	c.setSessionCookie(responseRecorder, &oidc.IDToken{Subject: "test@example.com"})
 	cookies := responseRecorder.Result().Cookies()
